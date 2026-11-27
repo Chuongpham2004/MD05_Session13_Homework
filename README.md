@@ -62,7 +62,7 @@ Endpoint `/actuator/prometheus` chỉ tồn tại khi:
 1. Có dependency `spring-boot-starter-actuator` và `micrometer-registry-prometheus`
    ([build.gradle](build.gradle)).
 2. Endpoint được expose qua HTTP (mặc định Spring Boot chỉ expose `health`)
-   ([application.yaml](src/main/resources/application.yaml)):
+   ([application.yml](src/main/resources/application.yml)):
 
 ```yaml
 management:
@@ -126,3 +126,143 @@ Thử truy vấn tại `http://localhost:9090/graph`:
   - `connection refused` → sai host/port, hoặc app chưa chạy (thường do `localhost` trong Docker)
   - `404` → sai `metrics_path` hoặc chưa expose endpoint
   - `context deadline exceeded` → firewall chặn / timeout
+
+---
+
+# Bài 2: Bật Radar cho Spring Boot (Actuator)
+
+## 1. Tình huống
+
+Dự án Backend chạy 2 năm nhưng không biết app dùng bao nhiêu CPU, Heap có sắp tràn không.
+DevOps yêu cầu mở endpoint cho Prometheus lấy dữ liệu, **nhưng phải an toàn**.
+
+## 2. Dependency cần thêm ([build.gradle](build.gradle))
+
+```groovy
+dependencies {
+    implementation 'org.springframework.boot:spring-boot-starter-webmvc'   // web server
+    implementation 'org.springframework.boot:spring-boot-starter-actuator' // các endpoint /actuator/**
+    runtimeOnly    'io.micrometer:micrometer-registry-prometheus'          // xuất định dạng Prometheus
+}
+```
+
+Không cần ghi version vì plugin `io.spring.dependency-management` tự chọn version tương thích
+với Spring Boot.
+
+### Vai trò của từng thành phần
+
+```
+Code / JVM / Tomcat ──► Micrometer (thu thập số liệu, "SLF4J của metrics")
+                              │
+                              ├── Actuator /actuator/metrics     → JSON  (cho người đọc)
+                              └── micrometer-registry-prometheus
+                                    → /actuator/prometheus       → text  (cho Prometheus)
+```
+
+- **Actuator**: cung cấp các endpoint giám sát (`health`, `info`, `metrics`...).
+- **Micrometer**: thư viện đo đạc nằm sẵn trong Actuator, giống "SLF4J cho metrics", hỗ trợ
+  nhiều hệ thống (Prometheus, Datadog, CloudWatch...).
+- **micrometer-registry-prometheus**: "adapter" chuyển metrics sang định dạng text của Prometheus
+  và tạo endpoint `/actuator/prometheus`.
+
+## 3. Bẫy: thiếu `micrometer-registry-prometheus`
+
+Kiểm thử thực tế khi chỉ có `spring-boot-starter-actuator`:
+
+| Endpoint | Kết quả |
+|---|---|
+| `/actuator/prometheus` | **404**: endpoint không tồn tại |
+| `/actuator/metrics` | 200, `Content-Type: application/vnd.spring-boot.actuator.v3+json` (**JSON**) |
+
+Dữ liệu JSON có dạng:
+
+```json
+{"name":"process.cpu.usage","measurements":[{"statistic":"VALUE","value":0.0286}]}
+```
+
+Prometheus **không đọc được JSON**. Nó chỉ hiểu định dạng text (exposition format):
+
+```
+# HELP process_cpu_usage The "recent cpu usage" for the Java Virtual Machine process
+# TYPE process_cpu_usage gauge
+process_cpu_usage{application="MD05_Session13_Homework"} 0.0832
+```
+
+→ **Dependency còn thiếu là `io.micrometer:micrometer-registry-prometheus`.**
+Thêm vào thì `/actuator/prometheus` trả về `Content-Type: text/plain;version=0.0.4`.
+
+## 4. Cấu hình bảo mật ([application.yml](src/main/resources/application.yml))
+
+```yaml
+management:
+  endpoints:
+    access:
+      default: none                 # khóa tất cả, chỉ mở cái cần (whitelist)
+    web:
+      exposure:
+        include: health,info,prometheus,metrics
+        exclude: shutdown,env,beans,configprops,heapdump,threaddump,loggers,mappings
+  endpoint:
+    health:
+      access: read-only
+      show-details: never
+    info:
+      access: read-only
+    prometheus:
+      access: read-only
+    metrics:
+      access: read-only
+    shutdown:
+      access: none
+    env:
+      access: none
+```
+
+### Hai lớp bảo vệ
+
+1. **Access (bật/tắt endpoint)**: `access.default: none` tắt mọi endpoint, sau đó chỉ bật
+   `read-only` cho những endpoint cần. (Spring Boot 3.4+ dùng `access`, thay cho
+   `enabled-by-default` / `enabled: true` cũ.)
+2. **Exposure (có cho truy cập qua HTTP không)**: `include` là danh sách được phép, `exclude` là
+   danh sách bị chặn. **`exclude` luôn được ưu tiên hơn `include`**, nên kể cả có ai lỡ sửa
+   thành `include: "*"` thì `env` và `shutdown` vẫn bị chặn.
+
+### Vì sao các endpoint này nguy hiểm?
+
+| Endpoint | Rủi ro |
+|---|---|
+| `/actuator/shutdown` | Chỉ cần 1 request `POST` là **tắt cả ứng dụng** (tấn công DoS) |
+| `/actuator/env` | Lộ biến môi trường: mật khẩu DB, API key, secret |
+| `/actuator/heapdump` | Tải về toàn bộ bộ nhớ JVM, có thể chứa token, mật khẩu người dùng |
+| `/actuator/configprops`, `/beans`, `/mappings` | Lộ cấu trúc bên trong, giúp kẻ tấn công dò lỗ hổng |
+| `/actuator/loggers` | Cho phép đổi log level lúc chạy, có thể làm ứng dụng ghi log quá nhiều |
+
+## 5. Kết quả kiểm thử
+
+| Request | HTTP status |
+|---|---|
+| `GET /actuator/health` | 200 |
+| `GET /actuator/info` | 200 |
+| `GET /actuator/prometheus` | 200 (text/plain) |
+| `GET /actuator/metrics` | 200 |
+| `GET /actuator/env` | **404** |
+| `GET /actuator/beans` | **404** |
+| `GET /actuator/heapdump` | **404** |
+| `POST /actuator/shutdown` | **404** |
+
+Các metrics trả lời câu hỏi của DevOps:
+
+| Câu hỏi | Metric |
+|---|---|
+| App dùng bao nhiêu CPU? | `process_cpu_usage` (0 đến 1, vd 0.08 = 8%) |
+| CPU cả máy? | `system_cpu_usage` |
+| Heap đang dùng? | `jvm_memory_used_bytes{area="heap"}` |
+| Heap tối đa? | `jvm_memory_max_bytes{area="heap"}` |
+| Heap sắp tràn chưa? (PromQL) | `sum(jvm_memory_used_bytes{area="heap"}) / sum(jvm_memory_max_bytes{area="heap"})` |
+
+## 6. Lưu ý khi lên production
+
+- Có thể tách Actuator sang cổng riêng (`management.server.port: 8081`) và chỉ cho Prometheus
+  truy cập cổng đó bằng firewall, không mở ra Internet.
+- Nếu cần, bảo vệ thêm bằng Spring Security (Basic Auth) và khai báo `basic_auth` trong
+  `prometheus.yml`.

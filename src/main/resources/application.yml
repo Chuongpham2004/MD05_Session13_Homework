@@ -1,0 +1,41 @@
+spring:
+  application:
+    name: MD05_Session13_Homework
+
+server:
+  port: 8080
+
+management:
+  endpoints:
+    # 1) Mac dinh KHOA tat ca endpoint (whitelist): chi bat nhung cai can dung.
+    access:
+      default: none
+    web:
+      base-path: /actuator
+      exposure:
+        # 2) Chi phoi bay qua HTTP nhung endpoint an toan, can cho giam sat.
+        include: health,info,prometheus,metrics
+        # 3) Chan tuong minh endpoint nguy hiem (exclude uu tien hon include).
+        exclude: shutdown,env,beans,configprops,heapdump,threaddump,loggers,mappings
+
+  endpoint:
+    # Bat lai (read-only) dung nhung endpoint da expose o tren
+    health:
+      access: read-only
+      show-details: never     # khong lo thong tin DB, disk... ra ngoai
+    info:
+      access: read-only
+    prometheus:
+      access: read-only
+    metrics:
+      access: read-only
+    # Endpoint nguy hiem: tat han
+    shutdown:
+      access: none            # POST /actuator/shutdown se tat ca ung dung!
+    env:
+      access: none            # lo bien moi truong, mat khau DB, API key...
+
+  metrics:
+    tags:
+      # Gan nhan application cho moi metric -> de loc tren Prometheus/Grafana
+      application: ${spring.application.name}
