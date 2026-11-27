@@ -3,6 +3,7 @@ global:
   evaluation_interval: 15s
 
 scrape_configs:
+  # ===== Bai 1: Ung dung Spring Boot =====
   - job_name: 'backend'
     # FIX 2: Spring Boot khong dung /metrics ma dung /actuator/prometheus.
     # Mac dinh Prometheus goi /metrics nen BAT BUOC khai bao metrics_path.
@@ -14,3 +15,13 @@ scrape_configs:
       - targets: ['host.docker.internal:8080']
         labels:
           app: 'ecommerce-backend'
+
+  # ===== Bai 3: He dieu hanh / may chu (Node Exporter) =====
+  - job_name: 'node'
+    # Node Exporter dung dung duong dan mac dinh /metrics -> KHONG can metrics_path
+    static_configs:
+      # Goi qua TEN SERVICE trong cung mang Docker "monitoring" (Docker DNS),
+      # khong can public cong 9100 ra ngoai.
+      - targets: ['node-exporter:9100']
+        labels:
+          server: 'vps-ecommerce'

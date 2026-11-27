@@ -266,3 +266,155 @@ Các metrics trả lời câu hỏi của DevOps:
   truy cập cổng đó bằng firewall, không mở ra Internet.
 - Nếu cần, bảo vệ thêm bằng Spring Security (Basic Auth) và khai báo `basic_auth` trong
   `prometheus.yml`.
+
+---
+
+# Bài 3: Khám sức khỏe máy chủ với Node Exporter
+
+## 1. Tình huống
+
+Actuator chỉ biết về **JVM** (Heap, thread, request). Nó không biết ổ cứng VPS sắp đầy hay RAM
+của hệ điều hành bị tiến trình khác (MySQL, Nginx...) ăn hết.
+→ Cần **Node Exporter**: exporter chính thức của Prometheus, đọc số liệu của **hệ điều hành Linux**.
+
+| | Actuator (Bài 1, 2) | Node Exporter (Bài 3) |
+|---|---|---|
+| Theo dõi | Ứng dụng Java | Cả máy chủ |
+| Ví dụ metric | `jvm_memory_used_bytes`, `http_server_requests_*` | `node_memory_*`, `node_filesystem_*`, `node_cpu_*` |
+| Cổng / đường dẫn | `8080` / `/actuator/prometheus` | `9100` / `/metrics` |
+
+## 2. Cấu hình `docker-compose.yml`
+
+```yaml
+  node-exporter:
+    image: prom/node-exporter:v1.9.1
+    container_name: node-exporter
+    restart: unless-stopped
+    pid: host
+    volumes:
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - /:/rootfs:ro
+    command:
+      - '--path.procfs=/host/proc'
+      - '--path.sysfs=/host/sys'
+      - '--path.rootfs=/rootfs'
+      - '--collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc|run|var/lib/docker/.+)($$|/)'
+    expose:
+      - "9100"          # chỉ mở trong mạng Docker, KHÔNG public
+    networks:
+      - monitoring
+```
+
+Xem file đầy đủ: [docker-compose.yml](docker-compose.yml).
+
+## 3. Vì sao phải mount `/proc`, `/sys`, `/`?
+
+Trên Linux, kernel "phơi" thông tin hệ thống ra dưới dạng **file ảo**. Node Exporter thực chất
+chỉ **đọc các file này** rồi đổi sang định dạng Prometheus.
+
+| Volume Host | Mount vào | Chứa gì | Ví dụ metric |
+|---|---|---|---|
+| `/proc` | `/host/proc:ro` | CPU, RAM, load, network, tiến trình (`/proc/meminfo`, `/proc/stat`, `/proc/loadavg`) | `node_memory_MemAvailable_bytes`, `node_cpu_seconds_total`, `node_load1` |
+| `/sys` | `/host/sys:ro` | Phần cứng, thiết bị, disk I/O, nhiệt độ (`/sys/class`, `/sys/block`) | `node_disk_io_time_seconds_total`, `node_hwmon_temp_celsius` |
+| `/` | `/rootfs:ro` | Toàn bộ hệ thống file của Host | `node_filesystem_avail_bytes`, `node_filesystem_size_bytes` |
+
+**Nếu không mount**, Node Exporter đọc `/proc`, `/sys`, `/` **của chính container**:
+- Ổ đĩa: chỉ thấy lớp `overlay` nhỏ của container, **không thấy ổ cứng thật** của VPS.
+- Network: chỉ thấy card `eth0` ảo của container.
+- Tiến trình: chỉ thấy tiến trình bên trong container.
+
+→ Sếp hỏi "ổ cứng VPS đầy chưa?" mà nhìn số liệu container là **sai hoàn toàn**.
+
+Các chi tiết khác:
+- **`:ro` (read-only)**: container chỉ đọc, không thể ghi/xóa file hệ thống của Host. Đây là
+  nguyên tắc **quyền tối thiểu**.
+- **`--path.procfs/sysfs/rootfs`**: báo cho Node Exporter biết đọc ở `/host/...`, nếu không nó
+  vẫn đọc mặc định `/proc` của container.
+- **`pid: host`**: dùng chung không gian tiến trình với Host, thấy được tiến trình thật.
+- **`mount-points-exclude`**: bỏ qua các mount ảo (`/proc`, `/sys`, layer của Docker) để số
+  liệu ổ đĩa không bị trùng lặp. (`$$` là cách viết ký tự `$` trong docker-compose.)
+
+## 4. Bổ sung `prometheus.yml`
+
+```yaml
+scrape_configs:
+  - job_name: 'backend'          # Bài 1
+    metrics_path: '/actuator/prometheus'
+    static_configs:
+      - targets: ['host.docker.internal:8080']
+
+  - job_name: 'node'             # Bài 3
+    static_configs:
+      - targets: ['node-exporter:9100']
+        labels:
+          server: 'vps-ecommerce'
+```
+
+- **Không cần `metrics_path`** vì Node Exporter dùng đúng đường dẫn mặc định `/metrics`
+  (khác với Spring Boot ở Bài 1).
+- Target là **tên service** `node-exporter`: hai container nằm chung mạng `monitoring`, Docker
+  có DNS nội bộ để phân giải tên service ra IP container.
+- Nếu Node Exporter cài trên VPS khác: `targets: ['<IP-VPS>:9100']`, có thể liệt kê nhiều máy.
+
+## 5. Bẫy: cổng 9100 và rủi ro bảo mật
+
+**Cổng mặc định của Node Exporter là `9100`.**
+
+**Public cổng 9100 ra Internet mà không có mật khẩu là RỦI RO.** Bất kỳ ai cũng gọi được
+`http://<IP-VPS>:9100/metrics` và đọc được:
+
+| Thông tin bị lộ | Kẻ tấn công lợi dụng thế nào |
+|---|---|
+| Phiên bản kernel, OS (`node_uname_info`) | Tra cứu lỗ hổng (CVE) của đúng phiên bản đó |
+| Hostname, card mạng, IP nội bộ | Dò sơ đồ mạng bên trong |
+| Danh sách ổ đĩa, mount point | Biết cấu trúc hệ thống |
+| CPU, RAM, tải theo thời gian thực | Biết lúc nào server yếu để tấn công DoS, đo hiệu quả tấn công |
+
+Ngoài ra, gọi `/metrics` liên tục cũng tốn tài nguyên server (một dạng DoS nhẹ). Công cụ như
+Shodan quét Internet hằng ngày để tìm các cổng 9100 đang mở.
+
+### Cách phòng tránh (áp dụng trong bài)
+
+1. **Không publish cổng** (bài này): dùng `expose` thay cho `ports`. Prometheus gọi qua mạng
+   Docker nội bộ, bên ngoài không truy cập được.
+2. Nếu cần truy cập từ máy Host: chỉ bind localhost, `ports: ["127.0.0.1:9100:9100"]`.
+3. Nếu Prometheus ở máy khác: dùng **firewall** chỉ cho phép IP của Prometheus:
+   `ufw allow from <IP-Prometheus> to any port 9100`.
+4. Bật **Basic Auth + TLS** bằng `--web.config.file=/etc/node-exporter/web.yml`:
+   ```yaml
+   # web.yml (mật khẩu phải hash bằng bcrypt, vd: htpasswd -nbB admin <mật-khẩu>)
+   basic_auth_users:
+     prometheus: $2y$10$...
+   ```
+   và khai báo `basic_auth` (username, password) trong job `node` của `prometheus.yml`.
+
+**Lưu ý Docker + UFW:** cổng khai báo bằng `ports:` của Docker **đi vòng qua UFW** (Docker tự
+thêm luật iptables). Vì vậy chặn bằng `ufw deny 9100` là không đủ. Cách chắc chắn là không
+publish cổng, hoặc chỉ bind `127.0.0.1`.
+
+## 6. Kết quả kiểm thử
+
+```bash
+docker compose up -d
+```
+
+| Kiểm tra | Kết quả |
+|---|---|
+| Target `node` (`http://node-exporter:9100/metrics`) | **UP** |
+| `curl localhost:9100/metrics` từ máy Host | **Không kết nối được** (không bị public) |
+| `docker port node-exporter` | Rỗng (không publish cổng nào) |
+
+Các câu truy vấn PromQL trả lời câu hỏi của sếp (gõ tại `http://localhost:9090/graph`):
+
+| Câu hỏi | PromQL |
+|---|---|
+| Ổ cứng đã dùng bao nhiêu %? | `100 * (1 - node_filesystem_avail_bytes{fstype!~"tmpfs\|overlay"} / node_filesystem_size_bytes{fstype!~"tmpfs\|overlay"})` |
+| RAM hệ điều hành còn trống bao nhiêu %? | `100 * node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes` |
+| CPU cả máy đang dùng bao nhiêu %? | `100 - avg(rate(node_cpu_seconds_total{mode="idle"}[1m])) * 100` |
+| Tải hệ thống? | `node_load1`, `node_load5`, `node_load15` |
+| Máy chủ còn sống không? | `up{job="node"}` |
+
+> Ghi chú: bài được chạy thử trên Docker Desktop (Windows). Ở đây "Host" mà Node Exporter thấy là
+> máy ảo Linux (WSL2) của Docker Desktop, nên RAM đo được (~7.8 GB) là RAM cấp cho máy ảo đó.
+> Khi chạy trên VPS Linux thật, số liệu là của chính VPS.

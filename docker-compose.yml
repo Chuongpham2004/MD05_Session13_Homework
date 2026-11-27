@@ -10,3 +10,38 @@ services:
     # Tren Linux phai them dong nay thi ten mien do moi phan giai duoc.
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    networks:
+      - monitoring
+    depends_on:
+      - node-exporter
+
+  node-exporter:
+    image: prom/node-exporter:v1.9.1
+    container_name: node-exporter
+    restart: unless-stopped
+    # Dung chung PID namespace voi may Host -> thay duoc tien trinh that cua Host
+    pid: host
+    volumes:
+      # /proc: thong tin CPU, RAM, load, network, tien trinh cua KERNEL HOST
+      - /proc:/host/proc:ro
+      # /sys : thong tin phan cung, thiet bi, nhiet do, disk I/O cua HOST
+      - /sys:/host/sys:ro
+      # /    : toan bo filesystem cua HOST -> do dung luong o cung that
+      - /:/rootfs:ro
+    command:
+      # Chi cho Node Exporter doc o thu muc da mount, khong doc /proc cua container
+      - '--path.procfs=/host/proc'
+      - '--path.sysfs=/host/sys'
+      - '--path.rootfs=/rootfs'
+      # Bo qua cac mount ao (docker overlay, proc, sys...) de so lieu disk chinh xac
+      - '--collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc|run|var/lib/docker/.+)($$|/)'
+    # BAO MAT: KHONG dung "ports: 9100:9100" (se public ra Internet).
+    # "expose" chi mo cong trong mang noi bo Docker -> chi Prometheus goi duoc.
+    expose:
+      - "9100"
+    networks:
+      - monitoring
+
+networks:
+  monitoring:
+    driver: bridge
