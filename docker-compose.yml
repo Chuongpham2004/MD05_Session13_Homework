@@ -1,47 +1,33 @@
 services:
+  # ===== Service 1: Backend E-commerce (Spring Boot) =====
+  ecommerce-api:
+    build: .                        # build image tu Dockerfile o thu muc hien tai
+    image: ecommerce-api:1.0
+    container_name: ecommerce-api
+    restart: unless-stopped
+    # KHONG khai bao "ports" -> cong 8080 KHONG lo ra ngoai may Host / Internet.
+    # "expose" chi mo cong trong mang noi bo cua Compose, Prometheus goi duoc.
+    expose:
+      - "8080"
+
+  # ===== Service 2: Prometheus =====
   prometheus:
     image: prom/prometheus:v3.5.0
     container_name: prometheus
-    ports:
-      - "9090:9090"
-    volumes:
-      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
-    # Docker Desktop (Windows/Mac) tu co host.docker.internal.
-    # Tren Linux phai them dong nay thi ten mien do moi phan giai duoc.
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    networks:
-      - monitoring
-    depends_on:
-      - node-exporter
-
-  node-exporter:
-    image: prom/node-exporter:v1.9.1
-    container_name: node-exporter
     restart: unless-stopped
-    # Dung chung PID namespace voi may Host -> thay duoc tien trinh that cua Host
-    pid: host
+    ports:
+      - "9090:9090"                 # cong DUY NHAT mo ra ngoai, de Dev xem dashboard
     volumes:
-      # /proc: thong tin CPU, RAM, load, network, tien trinh cua KERNEL HOST
-      - /proc:/host/proc:ro
-      # /sys : thong tin phan cung, thiet bi, nhiet do, disk I/O cua HOST
-      - /sys:/host/sys:ro
-      # /    : toan bo filesystem cua HOST -> do dung luong o cung that
-      - /:/rootfs:ro
+      # BIND MOUNT: nap file cau hinh tu may Host vao container (read-only)
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
     command:
-      # Chi cho Node Exporter doc o thu muc da mount, khong doc /proc cua container
-      - '--path.procfs=/host/proc'
-      - '--path.sysfs=/host/sys'
-      - '--path.rootfs=/rootfs'
-      # Bo qua cac mount ao (docker overlay, proc, sys...) de so lieu disk chinh xac
-      - '--collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc|run|var/lib/docker/.+)($$|/)'
-    # BAO MAT: KHONG dung "ports: 9100:9100" (se public ra Internet).
-    # "expose" chi mo cong trong mang noi bo Docker -> chi Prometheus goi duoc.
-    expose:
-      - "9100"
-    networks:
-      - monitoring
+      # Ghi de "command" thi phai khai bao lai --config.file (mat tham so mac dinh cua image)
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      # Bat API /-/reload va /-/quit de nap lai cau hinh ma KHONG can restart
+      - '--web.enable-lifecycle'
+    depends_on:
+      - ecommerce-api
 
-networks:
-  monitoring:
-    driver: bridge
+# Khong khai bao "networks": Compose tu tao mang mac dinh <ten-project>_default,
+# moi service tham gia va goi nhau bang TEN SERVICE (Docker DNS).

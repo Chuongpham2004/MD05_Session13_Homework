@@ -418,3 +418,199 @@ Các câu truy vấn PromQL trả lời câu hỏi của sếp (gõ tại `http:
 > Ghi chú: bài được chạy thử trên Docker Desktop (Windows). Ở đây "Host" mà Node Exporter thấy là
 > máy ảo Linux (WSL2) của Docker Desktop, nên RAM đo được (~7.8 GB) là RAM cấp cho máy ảo đó.
 > Khi chạy trên VPS Linux thật, số liệu là của chính VPS.
+
+---
+
+# Bài 4: Liên minh Docker Compose (Prometheus + App)
+
+## 1. Tình huống
+
+Đóng gói **cả Backend và Prometheus** vào chung một cụm Docker Compose. Hai bên nói chuyện qua
+mạng nội bộ, **chỉ mở cổng 9090** cho Dev xem dashboard, cổng 8080 của app không lộ ra ngoài.
+
+> Đề bài yêu cầu đúng 2 service nên `docker-compose.yml` ở bài này không còn Node Exporter.
+> Phiên bản có Node Exporter vẫn còn nguyên ở tag [`bai3`](https://github.com/Chuongpham2004/MD05_Session13_Homework/tree/bai3).
+
+```
+                 Dev / Internet
+                       │ :9090  (cổng DUY NHẤT được publish)
+┌──────────────────────┼──────────── Máy Host ────────────────────────┐
+│  ┌─── mạng md05_session13_homework_default (Compose tự tạo) ─────┐  │
+│  │                    ▼                                          │  │
+│  │   ┌──────────────────┐   ecommerce-api:8080   ┌─────────────┐ │  │
+│  │   │   prometheus     │ ─────────────────────► │ ecommerce-  │ │  │
+│  │   │     :9090        │  /actuator/prometheus  │ api :8080   │ │  │
+│  │   └──────────────────┘                        └─────────────┘ │  │
+│  │            ▲ bind mount (:ro)                  (không publish) │  │
+│  └────────────┼──────────────────────────────────────────────────┘  │
+│     ./prometheus/prometheus.yml                                     │
+└─────────────────────────────────────────────────────────────────────┘
+```
+
+## 2. Đóng gói app thành image: [Dockerfile](Dockerfile)
+
+Dùng **multi-stage build**:
+
+| Stage | Image | Việc làm |
+|---|---|---|
+| `build` | `eclipse-temurin:17-jdk` | Chạy `./gradlew bootJar` để tạo file `.jar` |
+| chạy thật | `eclipse-temurin:17-jre` | Chỉ copy file `.jar` sang. Không có JDK, Gradle, source code nên image nhẹ hơn và an toàn hơn |
+
+Thêm vài điểm:
+- Copy `build.gradle` và tải dependency **trước** khi copy `src`, để lần build sau chỉ sửa code
+  thì Docker dùng lại cache, không phải tải lại thư viện.
+- Chạy bằng user `spring`, **không chạy bằng root**.
+- `-XX:MaxRAMPercentage=75.0`: JVM tính Heap theo giới hạn RAM của container.
+- [.dockerignore](.dockerignore) loại bỏ `.git`, `build`, `.gradle` để build nhanh hơn.
+
+## 3. File [docker-compose.yml](docker-compose.yml)
+
+```yaml
+services:
+  ecommerce-api:
+    build: .
+    image: ecommerce-api:1.0
+    container_name: ecommerce-api
+    restart: unless-stopped
+    expose:
+      - "8080"                 # chỉ mở trong mạng nội bộ, KHÔNG có "ports"
+
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    container_name: prometheus
+    restart: unless-stopped
+    ports:
+      - "9090:9090"            # cổng duy nhất mở ra ngoài
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro   # BIND MOUNT
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--web.enable-lifecycle'   # bật API /-/reload
+    depends_on:
+      - ecommerce-api
+```
+
+### `ports` và `expose` khác nhau thế nào?
+
+| | `ports: "9090:9090"` | `expose: "8080"` |
+|---|---|---|
+| Container khác trong cùng mạng gọi được? | Có | Có |
+| Máy Host / Internet gọi được? | **Có** | **Không** |
+| Dùng cho | Prometheus (Dev cần xem) | ecommerce-api (chỉ Prometheus cần gọi) |
+
+`expose` chủ yếu mang tính ghi chú: các container trong cùng mạng vốn đã gọi được nhau qua mọi
+cổng. Điều quan trọng là **không khai báo `ports`** cho app.
+
+### Docker Network mặc định
+
+Không cần khai báo `networks`. Khi chạy `docker compose up`, Compose tự tạo mạng
+`<tên-thư-mục>_default` (ở đây là `md05_session13_homework_default`) và cho mọi service tham gia.
+Trong mạng này Docker có **DNS nội bộ**: tên service (`ecommerce-api`) tự được phân giải ra IP
+của container. IP container có thể đổi mỗi lần chạy lại, nhưng tên service thì không.
+
+## 4. File [prometheus/prometheus.yml](prometheus/prometheus.yml)
+
+```yaml
+scrape_configs:
+  - job_name: 'prometheus'
+    static_configs:
+      - targets: ['localhost:9090']        # chính container Prometheus
+
+  - job_name: 'ecommerce-api'
+    metrics_path: '/actuator/prometheus'
+    static_configs:
+      - targets: ['ecommerce-api:8080']    # TÊN SERVICE + cổng BÊN TRONG container
+```
+
+So sánh cách chỉ địa chỉ app qua các bài:
+
+| Bài | App chạy ở đâu | Target |
+|---|---|---|
+| Bài 1 | Máy Host | `host.docker.internal:8080` |
+| Bài 4 | Container cùng cụm Compose | `ecommerce-api:8080` |
+
+`localhost:9090` ở job `prometheus` là **đúng**, vì Prometheus đang tự gọi chính nó. Đây đúng là
+bài học của Bài 1: `localhost` là chính container đang chạy.
+
+## 5. Nạp file cấu hình từ Host vào container (Bind Mount)
+
+Trong `docker-compose.yml`:
+
+```yaml
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+```
+
+Nếu chạy bằng lệnh `docker run`, không dùng Compose:
+
+```bash
+docker run -d --name prometheus -p 9090:9090 \
+  -v "$(pwd)/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro" \
+  prom/prometheus:v3.5.0 \
+  --config.file=/etc/prometheus/prometheus.yml --web.enable-lifecycle
+```
+
+- **Bind mount**: gắn một file/thư mục **có sẵn trên Host** vào container. Sửa ở Host thì
+  container thấy ngay, vì cùng là một file. Khác với **named volume** (`prom_data:/prometheus`)
+  do Docker tự quản lý, thường dùng để lưu dữ liệu.
+- `:ro`: container chỉ được đọc file cấu hình, không ghi được.
+- Không cần build lại image Prometheus khi đổi cấu hình, chỉ cần sửa file.
+
+## 6. Bẫy: sửa `prometheus.yml` thì Prometheus có tự nhận không?
+
+**Không.** Container **thấy** file mới ngay (nhờ bind mount), nhưng Prometheus chỉ **đọc file
+cấu hình lúc khởi động** và giữ trong bộ nhớ. Phải báo cho nó đọc lại.
+
+Kiểm thử thực tế (đổi `scrape_interval` từ `15s` thành `5s`):
+
+| Bước | Kết quả |
+|---|---|
+| Sửa file trên Host | File trong container đã là `5s` |
+| Đợi 20 giây, không làm gì | Prometheus **vẫn dùng `15s`** |
+| `curl -X POST http://localhost:9090/-/reload` | HTTP 200, Prometheus chuyển sang `5s` |
+
+### Các cách nạp lại cấu hình
+
+| Cách | Lệnh | Ghi chú |
+|---|---|---|
+| **1. HTTP API (khuyên dùng)** | `curl -X POST http://localhost:9090/-/reload` | Phải bật `--web.enable-lifecycle` |
+| 2. Gửi tín hiệu SIGHUP | `docker kill -s SIGHUP prometheus` | Không cần cờ lifecycle |
+| 3. Restart container | `docker compose restart prometheus` | Prometheus tắt vài giây, không thu thập được dữ liệu trong lúc đó |
+
+Trên Windows PowerShell: `Invoke-WebRequest -Method Post http://localhost:9090/-/reload`.
+
+### Các bẫy phụ
+
+1. **Quên `--web.enable-lifecycle`**: gọi `/-/reload` sẽ bị từ chối. Cờ này mặc định tắt vì
+   nó bật cả `/-/quit` (tắt Prometheus). Vì vậy không nên public cổng 9090 ra Internet khi đã
+   bật cờ này mà không có xác thực.
+2. **Ghi đè `command` là mất tham số mặc định** của image. Phải khai báo lại
+   `--config.file` và `--storage.tsdb.path`.
+3. **File cấu hình bị lỗi**: reload trả về **HTTP 500** kèm thông báo lỗi, Prometheus **giữ
+   nguyên cấu hình cũ** và vẫn chạy bình thường (đã kiểm thử). Nên kiểm tra trước khi reload:
+   ```bash
+   docker exec prometheus promtool check config /etc/prometheus/prometheus.yml
+   ```
+4. **Mount 1 file trên Linux**: Docker gắn theo inode của file. Một số trình soạn thảo
+   (`vim`, `sed -i`...) lưu bằng cách tạo file mới (inode mới), khiến container **vẫn thấy file
+   cũ**. Khi đó phải `docker compose restart prometheus`, hoặc mount cả thư mục
+   (`./prometheus:/etc/prometheus:ro`). Trên Docker Desktop (Windows) không gặp lỗi này (đã
+   thử `sed -i`, container vẫn thấy nội dung mới).
+
+## 7. Cách chạy và kết quả kiểm thử
+
+```bash
+docker compose up -d --build        # build image app và chạy cả cụm
+docker compose ps                   # xem trạng thái
+docker compose down                 # tắt cụm
+```
+
+| Kiểm tra | Kết quả |
+|---|---|
+| Target `ecommerce-api` (`http://ecommerce-api:8080/actuator/prometheus`) | **UP** |
+| Target `prometheus` (`http://localhost:9090/metrics`) | **UP** |
+| `curl localhost:8080` từ máy Host | **Không kết nối được** (cổng không bị lộ) |
+| `docker compose ps` | `ecommerce-api: 8080/tcp` (không publish), `prometheus: 0.0.0.0:9090->9090/tcp` |
+| Từ container prometheus: `wget ecommerce-api:8080/actuator/health` | `{"status":"UP"}`, tên service phân giải đúng |
+| User chạy app trong container | `spring` (không phải root) |

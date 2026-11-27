@@ -3,25 +3,18 @@ global:
   evaluation_interval: 15s
 
 scrape_configs:
-  # ===== Bai 1: Ung dung Spring Boot =====
-  - job_name: 'backend'
-    # FIX 2: Spring Boot khong dung /metrics ma dung /actuator/prometheus.
-    # Mac dinh Prometheus goi /metrics nen BAT BUOC khai bao metrics_path.
+  # Prometheus tu giam sat chinh no
+  - job_name: 'prometheus'
+    static_configs:
+      - targets: ['localhost:9090']   # localhost o day DUNG vi la chinh container Prometheus
+
+  # ===== Bai 4: Backend chay trong cung cum Docker Compose =====
+  - job_name: 'ecommerce-api'
+    # Spring Boot xuat metrics tai /actuator/prometheus (khong phai /metrics mac dinh)
     metrics_path: '/actuator/prometheus'
     static_configs:
-      # FIX 1: Trong container, "localhost" la chinh container Prometheus.
-      # host.docker.internal tro ve may Host (noi Backend dang chay).
-      # Neu chay tren VPS: thay bang IP that, vd: ['203.0.113.10:8080']
-      - targets: ['host.docker.internal:8080']
+      # Goi bang TEN SERVICE trong docker-compose.yml, Docker DNS tu phan giai ra IP container.
+      # Cong 8080 la cong BEN TRONG container, khong can publish ra Host.
+      - targets: ['ecommerce-api:8080']
         labels:
           app: 'ecommerce-backend'
-
-  # ===== Bai 3: He dieu hanh / may chu (Node Exporter) =====
-  - job_name: 'node'
-    # Node Exporter dung dung duong dan mac dinh /metrics -> KHONG can metrics_path
-    static_configs:
-      # Goi qua TEN SERVICE trong cung mang Docker "monitoring" (Docker DNS),
-      # khong can public cong 9100 ra ngoai.
-      - targets: ['node-exporter:9100']
-        labels:
-          server: 'vps-ecommerce'
