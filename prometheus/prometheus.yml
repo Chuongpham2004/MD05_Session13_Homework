@@ -1,0 +1,16 @@
+global:
+  scrape_interval: 15s      # Bao lau Prometheus keo (scrape) du lieu 1 lan
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: 'backend'
+    # FIX 2: Spring Boot khong dung /metrics ma dung /actuator/prometheus.
+    # Mac dinh Prometheus goi /metrics nen BAT BUOC khai bao metrics_path.
+    metrics_path: '/actuator/prometheus'
+    static_configs:
+      # FIX 1: Trong container, "localhost" la chinh container Prometheus.
+      # host.docker.internal tro ve may Host (noi Backend dang chay).
+      # Neu chay tren VPS: thay bang IP that, vd: ['203.0.113.10:8080']
+      - targets: ['host.docker.internal:8080']
+        labels:
+          app: 'ecommerce-backend'

@@ -1,0 +1,12 @@
+services:
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    container_name: prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    # Docker Desktop (Windows/Mac) tu co host.docker.internal.
+    # Tren Linux phai them dong nay thi ten mien do moi phan giai duoc.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"

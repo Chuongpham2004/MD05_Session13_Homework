@@ -1,0 +1,18 @@
+spring:
+  application:
+    name: MD05_Session13_Homework
+
+server:
+  port: 8080
+
+management:
+  endpoints:
+    web:
+      exposure:
+        # Mac dinh Spring Boot chi expose "health". Phai mo them "prometheus" thi
+        # endpoint /actuator/prometheus moi ton tai (neu khong se bi 404).
+        include: health,info,prometheus
+  metrics:
+    tags:
+      # Gan nhan application cho moi metric -> de loc tren Prometheus/Grafana
+      application: ${spring.application.name}

@@ -1,0 +1,5 @@
+# FILE CU (LOI) - giu lai de so sanh. Target se bao DOWN / connection refused.
+scrape_configs:
+  - job_name: 'backend'
+    static_configs:
+      - targets: ['localhost:8080']
