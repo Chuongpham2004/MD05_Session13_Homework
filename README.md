@@ -614,3 +614,22 @@ docker compose down                 # tắt cụm
 | `docker compose ps` | `ecommerce-api: 8080/tcp` (không publish), `prometheus: 0.0.0.0:9090->9090/tcp` |
 | Từ container prometheus: `wget ecommerce-api:8080/actuator/health` | `{"status":"UP"}`, tên service phân giải đúng |
 | User chạy app trong container | `spring` (không phải root) |
+
+---
+
+# Bài 5: Cơ chế Pull của Prometheus và Push của đối thủ
+
+Bản phân tích đầy đủ: **[docs/bai5-pull-vs-push.md](docs/bai5-pull-vs-push.md)**
+
+Tóm tắt:
+
+1. **Pull giúp Backend nhẹ gánh**: service chỉ giữ số liệu trong RAM và trả lời khi được hỏi.
+   Prometheus có chết thì app không bị ảnh hưởng. Prometheus tự quyết định nhịp cào nên không bị
+   1000 service "dội bom" cùng lúc.
+2. **Auto-scaling được giải bằng Service Discovery**: Prometheus đọc danh sách service từ
+   Kubernetes API, Eureka, Consul, DNS... Demo: scale 3 → 6 → 2 bản sao, Prometheus tự thêm và
+   xóa target, không sửa cấu hình.
+3. **Push (Pushgateway) dành cho job ngắn hạn**: cronjob chạy 3 giây rồi tắt, Prometheus cào mỗi
+   15 giây sẽ không kịp. Job push kết quả lên Pushgateway trước khi thoát.
+
+Demo chạy được nằm trong thư mục [bai5-demo/](bai5-demo).

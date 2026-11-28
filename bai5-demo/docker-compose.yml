@@ -1,0 +1,26 @@
+# Demo Bai 5: Service Discovery (Pull) + Pushgateway (Push cho batch job)
+# Chay:  docker compose -f bai5-demo/docker-compose.yml up -d --build --scale ecommerce-api=3
+services:
+  ecommerce-api:
+    build: ..                       # dung lai Dockerfile cua Bai 4
+    image: ecommerce-api:1.0
+    # KHONG dat container_name -> moi co the scale ra nhieu ban sao
+    expose:
+      - "8080"
+
+  pushgateway:
+    image: prom/pushgateway:v1.11.1
+    container_name: pushgateway
+    ports:
+      - "9091:9091"                 # cho cronjob ben ngoai day metric vao
+
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    container_name: prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--web.enable-lifecycle'

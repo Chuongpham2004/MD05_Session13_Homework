@@ -1,0 +1,23 @@
+global:
+  scrape_interval: 15s
+
+scrape_configs:
+  # ===== PULL + SERVICE DISCOVERY =====
+  # Khong ghi cung danh sach IP. Prometheus hoi Docker DNS "ecommerce-api la nhung IP nao?"
+  # moi 10s. Scale len/xuong bao nhieu ban sao thi danh sach target tu cap nhat.
+  # (Kubernetes: kubernetes_sd_configs, Consul: consul_sd_configs, Eureka: eureka_sd_configs)
+  - job_name: 'ecommerce-api'
+    metrics_path: '/actuator/prometheus'
+    dns_sd_configs:
+      - names: ['ecommerce-api']
+        type: 'A'
+        port: 8080
+        refresh_interval: 10s
+
+  # ===== PUSH qua Pushgateway (cho batch job / cronjob ngan han) =====
+  - job_name: 'pushgateway'
+    # Giu nguyen label "job", "instance" ma cronjob da gan khi push,
+    # thay vi bi ghi de thanh job="pushgateway".
+    honor_labels: true
+    static_configs:
+      - targets: ['pushgateway:9091']
