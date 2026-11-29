@@ -633,3 +633,280 @@ Tóm tắt:
    15 giây sẽ không kịp. Job push kết quả lên Pushgateway trước khi thoát.
 
 Demo chạy được nằm trong thư mục [bai5-demo/](bai5-demo).
+
+---
+
+# Bài 6: The Ultimate Monitoring Stack (Cảnh báo thông minh)
+
+## 1. Tình huống
+
+Dashboard chỉ có ích khi **có người đang nhìn**. 3 giờ sáng hết RAM, sập nguồn, 8 giờ sáng mới có
+người phát hiện. Cần Prometheus **tự phát hiện** và Alertmanager **tự gọi người** khi có nguy cơ.
+
+> `docker-compose.yml` ở bài này có 4 container. Phiên bản 2 container của Bài 4 vẫn còn nguyên ở
+> tag [`bai4`](https://github.com/Chuongpham2004/MD05_Session13_Homework/tree/bai4).
+
+## 2. Kiến trúc
+
+```
+ ┌───────────────┐  ┌───────────────┐
+ │ ecommerce-api │  │ node-exporter │        (không publish cổng)
+ │    :8080      │  │    :9100      │
+ └──────▲────────┘  └──────▲────────┘
+        │ 1. cào metrics mỗi 15s
+        │                  │
+ ┌──────┴──────────────────┴──────────┐
+ │ prometheus :9090                   │  2. mỗi 15s đánh giá alert_rules.yml
+ │  inactive ─► PENDING ─(đủ 1m)─► FIRING
+ └──────────────────┬─────────────────┘
+                    │ 3. gửi alert FIRING
+                    ▼
+ ┌────────────────────────────────────┐
+ │ alertmanager :9093                 │  4. gom nhóm, chống trùng, chống spam
+ └──────────────────┬─────────────────┘
+                    │ 5. gửi thông báo
+                    ▼
+   Slack / Email / Telegram / PagerDuty   (demo: webhook vào ecommerce-api, ghi ra log)
+```
+
+**Prometheus và Alertmanager chia việc rõ ràng:**
+
+| Thành phần | Trả lời câu hỏi |
+|---|---|
+| Prometheus + `alert_rules.yml` | **Có** sự cố không? (đánh giá PromQL, quản lý PENDING/FIRING) |
+| Alertmanager | **Báo cho ai, khi nào, bao nhiêu lần?** (gom nhóm, chống spam, định tuyến) |
+
+## 3. File cấu hình
+
+### 3.1. [docker-compose.yml](docker-compose.yml): 4 container
+
+| Service | Image | Cổng publish | Vai trò |
+|---|---|---|---|
+| `ecommerce-api` | build từ [Dockerfile](Dockerfile) | không | Ứng dụng, đồng thời nhận webhook cảnh báo (demo) |
+| `node-exporter` | `prom/node-exporter:v1.9.1` | không | Sức khỏe máy chủ (Bài 3) |
+| `prometheus` | `prom/prometheus:v3.5.0` | `9090` | Thu thập và đánh giá luật |
+| `alertmanager` | `prom/alertmanager:v0.28.1` | `9093` | Gửi thông báo, giao diện tạm tắt cảnh báo (silence) |
+
+Prometheus mount **cả thư mục** `./prometheus:/etc/prometheus:ro` để có cùng lúc
+`prometheus.yml`, `alert_rules.yml` và file test. Cách này cũng tránh được lỗi mount 1 file bị đổi
+inode trên Linux (xem Bài 4).
+
+### 3.2. [prometheus/alert_rules.yml](prometheus/alert_rules.yml)
+
+```yaml
+groups:
+  - name: server-health
+    rules:
+      - alert: HighCpuUsage
+        expr: 100 - (avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[1m])) * 100) > 90
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "CPU máy chủ {{ $labels.instance }} vượt 90%"
+          description: "CPU đang dùng {{ $value | printf \"%.1f\" }}% liên tục hơn 1 phút."
+
+      - alert: HighMemoryUsage
+        expr: (1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes) * 100 > 90
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "RAM máy chủ {{ $labels.instance }} vượt 90%"
+          description: "RAM đang dùng {{ $value | printf \"%.1f\" }}% liên tục hơn 1 phút, nguy cơ hết RAM."
+
+      - alert: InstanceDown
+        expr: up == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.job }} ({{ $labels.instance }}) không phản hồi"
+          description: "Prometheus không cào được {{ $labels.instance }} hơn 1 phút."
+```
+
+Giải thích các biểu thức PromQL:
+
+| Luật | Cách tính |
+|---|---|
+| `HighCpuUsage` | `node_cpu_seconds_total{mode="idle"}` là tổng số giây CPU **rảnh**. `rate(...[1m])` cho tỉ lệ rảnh trong 1 phút (0 đến 1). `avg by (instance)` lấy trung bình mọi core của từng máy. `100 - rảnh×100` ra **% CPU đang dùng** |
+| `HighMemoryUsage` | `MemAvailable / MemTotal` là tỉ lệ RAM **còn dùng được**. Dùng `MemAvailable` thay cho `MemFree`, vì Linux dùng RAM trống làm cache và cache này giải phóng được khi cần. Dùng `MemFree` sẽ báo động nhầm liên tục |
+| `InstanceDown` | `up` là metric Prometheus tự tạo cho mỗi target: 1 = cào được, 0 = không cào được |
+
+**Vì sao phải có `InstanceDown`?** Đúng kịch bản "3 giờ sáng sập nguồn": khi máy đã sập, Node
+Exporter cũng chết theo, metric RAM và CPU **biến mất**. `HighMemoryUsage` không có dữ liệu để so
+sánh nên **im lặng**, đúng lúc cần báo nhất. `up == 0` thì vẫn còn, vì chính Prometheus tạo ra nó.
+
+Ghi chú: đề bài nói "CPU Load". Nếu muốn dùng **load average** thay cho % CPU thì so với số core:
+`node_load1 / count by (instance) (node_cpu_seconds_total{mode="idle"}) > 0.9`.
+
+### 3.3. Kết nối Prometheus với Alertmanager: [prometheus/prometheus.yml](prometheus/prometheus.yml)
+
+```yaml
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s      # mỗi 15s đánh giá luật một lần
+
+rule_files:
+  - /etc/prometheus/alert_rules.yml
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ['alertmanager:9093']     # tên service trong docker-compose
+
+scrape_configs:
+  - job_name: 'prometheus'     # localhost:9090
+  - job_name: 'ecommerce-api'  # ecommerce-api:8080/actuator/prometheus
+  - job_name: 'node'           # node-exporter:9100
+  - job_name: 'alertmanager'   # alertmanager:9093 (nó chết thì không ai báo động)
+```
+
+### 3.4. [alertmanager/alertmanager.yml](alertmanager/alertmanager.yml)
+
+```yaml
+route:
+  receiver: 'dev-oncall'
+  group_by: ['alertname', 'instance']
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+
+receivers:
+  - name: 'dev-oncall'
+    webhook_configs:
+      - url: 'http://ecommerce-api:8080/api/alerts/webhook'
+        send_resolved: true
+
+inhibit_rules:
+  - source_matchers: ['alertname = InstanceDown']
+    target_matchers: ['alertname =~ "HighCpuUsage|HighMemoryUsage"']
+    equal: ['instance']
+```
+
+| Tham số | Ý nghĩa |
+|---|---|
+| `group_by` | Gom các alert cùng tên và cùng máy thành **một** thông báo. 100 Pod cùng lỗi thì nhận 1 tin, không phải 100 tin |
+| `group_wait: 30s` | Có alert mới thì chờ 30s để gom thêm alert cùng nhóm rồi mới gửi tin đầu tiên |
+| `group_interval: 5m` | Nhóm đã gửi, nếu có thay đổi (alert mới, hoặc đã hết lỗi) thì chờ 5m mới gửi cập nhật |
+| `repeat_interval: 4h` | Lỗi vẫn còn thì nhắc lại mỗi 4h, không spam mỗi phút |
+| `send_resolved: true` | Gửi thêm thông báo khi sự cố **đã hết**, để Dev biết có thể đi ngủ tiếp |
+| `inhibit_rules` | Máy đã DOWN thì **không báo thêm** CPU/RAM của chính máy đó (tránh 3 tin cho cùng 1 sự cố) |
+
+Demo dùng `webhook_configs` gửi về endpoint `POST /api/alerts/webhook` của chính app
+([AlertWebhookController.java](src/main/java/org/example/md05_session13_homework/controller/AlertWebhookController.java)),
+app ghi cảnh báo ra log. Khi dùng thật, bỏ comment phần `slack_configs` hoặc `email_configs` trong
+file và điền thông tin thật. **Không commit Slack webhook URL hay mật khẩu email lên GitHub.**
+
+Lưu ý: trong demo, nếu chính `ecommerce-api` sập thì Alertmanager không gửi được thông báo về nó.
+Đây là lý do khi dùng thật, nơi nhận cảnh báo phải **nằm ngoài** hệ thống đang được giám sát
+(Slack, Email, PagerDuty).
+
+## 4. Bẫy: CPU giật lên 99% trong 2 giây có nên gọi Dev dậy lúc 3 giờ sáng?
+
+**Không.** Một cú giật ngắn (GC của JVM, cronjob, một request nặng, deploy) là bình thường và tự
+hết. Gọi Dev dậy vì nó gây ra **báo động ảo (false alarm)**. Báo ảo nhiều lần thì Dev bắt đầu
+**phớt lờ cảnh báo** (*alert fatigue*), và đến khi sự cố thật xảy ra thì không ai phản ứng.
+
+### Cơ chế chặn báo ảo: tham số `for`
+
+```
+CPU %   99 ┤    █                                    █████████████████████
+        90 ┼────█─────────────── ngưỡng ─────────────█───────────────────
+           │    █                                    █
+        50 ┤████ █████████████████████████████████████
+           └───────────────────────────────────────────────────────────► thời gian
+Trạng thái:  PENDING → inactive               PENDING ──── 1 phút ───► FIRING
+             (giật 2s, không gửi gì)                                    (gửi cảnh báo)
+```
+
+Vòng đời một alert:
+
+| Trạng thái | Điều kiện | Có gửi thông báo không? |
+|---|---|---|
+| `inactive` | Biểu thức PromQL không có kết quả (dưới ngưỡng) | Không |
+| `PENDING` | Biểu thức vừa đúng, nhưng **chưa đủ** thời gian `for` | **Không**, chỉ hiện trên giao diện Prometheus |
+| `FIRING` | Biểu thức **đúng liên tục** ở mọi lần đánh giá trong suốt thời gian `for` | **Có**, gửi sang Alertmanager |
+
+Nếu trong lúc PENDING có **một lần** đánh giá thấy dưới ngưỡng, alert quay về `inactive` và
+**bộ đếm thời gian bắt đầu lại từ đầu**.
+
+### Lớp chống báo ảo thứ hai: `rate(...[1m])`
+
+Luật CPU không đọc giá trị tức thời mà lấy **trung bình trong 1 phút**. Cú giật 99% trong 2 giây
+bị pha loãng với 58 giây còn lại, nên kết quả chỉ khoảng 52%, không vượt ngưỡng. Ngoài ra Prometheus
+chỉ cào mỗi 15 giây, nên cú giật 2 giây rất có thể **không bao giờ được ghi nhận**.
+
+### Lớp thứ ba: Alertmanager
+
+`group_wait`, `group_by`, `repeat_interval` và `inhibit_rules` chống spam ở bước gửi thông báo.
+
+### Chọn giá trị `for` thế nào?
+
+| `for` | Ưu điểm | Nhược điểm |
+|---|---|---|
+| `0s` (không có) | Báo ngay lập tức | Báo ảo liên tục |
+| `1m` (bài này) | Lọc được cú giật ngắn, vẫn báo nhanh | Chậm 1 phút |
+| `10m` trở lên | Gần như không có báo ảo | Có thể đã sập trước khi kịp báo |
+
+Thực tế thường dùng 2 mức: `warning` (> 80%, `for: 5m`, chỉ nhắn Slack giờ hành chính) và
+`critical` (> 90%, `for: 1m`, gọi người trực đêm).
+
+## 5. Kiểm thử
+
+### 5.1. Unit test cho luật cảnh báo bằng `promtool`
+
+File [prometheus/alert_rules_test.yml](prometheus/alert_rules_test.yml) giả lập dữ liệu và kiểm tra
+luật có báo đúng lúc không, **không cần làm máy quá tải thật**:
+
+```bash
+docker exec prometheus promtool test rules /etc/prometheus/alert_rules_test.yml
+```
+
+| Test | Dữ liệu giả lập | Mong đợi | Kết quả |
+|---|---|---|---|
+| 1 | RAM 95% liên tục | 30s: PENDING (chưa báo), 75s: **FIRING** | ✅ |
+| 2 | RAM 50%, **giật 99% một lần** lúc 60s | Không FIRING ở mọi thời điểm | ✅ |
+| 3 | CPU 95% liên tục | 45s: chưa báo, 2m: **FIRING** | ✅ |
+| 4 | CPU 50%, **giật 99% trong ~2 giây** | Không FIRING | ✅ |
+| 5 | `up` = 0 từ giây 60 | 90s: PENDING, 150s: **FIRING** | ✅ |
+
+**Chứng minh vai trò của `for`:** chạy lại các test trên một bản sao của luật, đổi `for: 1m` thành
+`for: 0s`:
+
+| Test | Kết quả khi không có `for` |
+|---|---|
+| 2 (RAM giật 99%) | ❌ **FIRING ngay lúc giật**, Dev bị gọi dậy vô ích |
+| 4 (CPU giật 2 giây) | Vẫn không FIRING, nhờ `rate(...[1m])` làm mượt |
+| 1, 3, 5 | ❌ FIRING ngay, không có giai đoạn PENDING |
+
+### 5.2. Kiểm thử trọn đường đi thật
+
+```bash
+docker compose up -d --build
+docker exec prometheus promtool check rules /etc/prometheus/alert_rules.yml   # SUCCESS: 3 rules found
+docker exec alertmanager amtool check-config /etc/alertmanager/alertmanager.yml   # SUCCESS
+```
+
+| Kiểm tra | Kết quả |
+|---|---|
+| 4 target `prometheus`, `ecommerce-api`, `node`, `alertmanager` | Đều **UP** |
+| `http://localhost:9090/rules` | 3 luật, mỗi luật `for=60s` |
+| Prometheus kết nối Alertmanager (`/api/v1/alertmanagers`) | `http://alertmanager:9093/api/v2/alerts` |
+
+Giả lập máy chủ sập bằng `docker stop node-exporter`:
+
+| Thời điểm | Sự kiện |
+|---|---|
+| 0s | Tắt `node-exporter` |
+| 31s | `InstanceDown` sang **PENDING** (chưa gửi gì) |
+| 91s | Đủ 1 phút, sang **FIRING**, gửi sang Alertmanager |
+| 118s | Alertmanager chờ `group_wait` 30s rồi gửi webhook. App ghi log: `[ALERT FIRING] InstanceDown \| severity=critical \| instance=node-exporter:9100 \| node (node-exporter:9100) không phản hồi` |
+| Bật lại `node-exporter` | |
+| +293s | App ghi log: `[ALERT RESOLVED] InstanceDown ...` |
+
+Thông báo RESOLVED đến sau khoảng 5 phút vì Alertmanager gửi cập nhật cho một nhóm đã báo theo chu
+kỳ `group_interval: 5m`.
+
+Xem log cảnh báo: `docker logs ecommerce-api | grep ALERT`.
+Giao diện: Prometheus `http://localhost:9090/alerts`, Alertmanager `http://localhost:9093`.

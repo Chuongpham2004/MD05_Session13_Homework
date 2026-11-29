@@ -1,0 +1,35 @@
+# Alertmanager: nhan alert tu Prometheus -> gom nhom, chong spam, dinh tuyen -> gui thong bao
+route:
+  receiver: 'dev-oncall'
+  # Gom cac alert cung ten + cung may thanh 1 thong bao (tranh 100 tin nhan cho 100 pod)
+  group_by: ['alertname', 'instance']
+  group_wait: 30s          # cho 30s gom them alert cung nhom roi moi gui tin dau tien
+  group_interval: 5m       # nhom da gui, co alert moi trong nhom -> cho 5m moi gui cap nhat
+  repeat_interval: 4h      # van chua het loi -> nhac lai moi 4h (khong spam moi phut)
+
+receivers:
+  - name: 'dev-oncall'
+    # DEMO: gui webhook toi app de ghi log (xem: docker logs ecommerce-api)
+    webhook_configs:
+      - url: 'http://ecommerce-api:8080/api/alerts/webhook'
+        send_resolved: true          # bao ca khi su co da het (RESOLVED)
+
+    # THUC TE: bo comment va dien thong tin that (khong commit mat khau/webhook len GitHub!)
+    # slack_configs:
+    #   - api_url: 'https://hooks.slack.com/services/XXX/YYY/ZZZ'
+    #     channel: '#oncall'
+    #     send_resolved: true
+    #     title: '[{{ .Status | toUpper }}] {{ .CommonLabels.alertname }}'
+    #     text: '{{ range .Alerts }}{{ .Annotations.description }}{{ "\n" }}{{ end }}'
+    # email_configs:
+    #   - to: 'dev-team@example.com'
+    #     from: 'alertmanager@example.com'
+    #     smarthost: 'smtp.gmail.com:587'
+    #     auth_username: 'alertmanager@example.com'
+    #     auth_password: '<app-password>'
+
+# Chong bao trung: may da DOWN thi khong can bao them CPU/RAM cua chinh may do
+inhibit_rules:
+  - source_matchers: ['alertname = InstanceDown']
+    target_matchers: ['alertname =~ "HighCpuUsage|HighMemoryUsage"']
+    equal: ['instance']

@@ -1,0 +1,91 @@
+# Unit test cho alert_rules.yml. Chay:
+#   docker exec prometheus promtool test rules /etc/prometheus/alert_rules_test.yml
+rule_files:
+  - alert_rules.yml
+
+evaluation_interval: 15s
+
+tests:
+  # ---------- Test 1: RAM 95% LIEN TUC -> PENDING roi FIRING ----------
+  - interval: 15s
+    input_series:
+      - series: 'node_memory_MemTotal_bytes{instance="vps",job="node"}'
+        values: '100x20'
+      - series: 'node_memory_MemAvailable_bytes{instance="vps",job="node"}'
+        values: '5x20'                 # dung 95% suot 5 phut
+    alert_rule_test:
+      - eval_time: 30s                 # moi vuot nguong 30s -> PENDING, chua bao
+        alertname: HighMemoryUsage
+        exp_alerts: []
+      - eval_time: 75s                 # da qua 1 phut -> FIRING
+        alertname: HighMemoryUsage
+        exp_alerts:
+          - exp_labels: {severity: critical, instance: vps, job: node}
+            exp_annotations:
+              summary: "RAM máy chủ vps vượt 90%"
+              description: "RAM đang dùng 95.0% liên tục hơn 1 phút, nguy cơ hết RAM."
+
+  # ---------- Test 2 (BAY): RAM giat len 99% trong 1 lan do roi tut xuong ----------
+  - interval: 15s
+    input_series:
+      - series: 'node_memory_MemTotal_bytes{instance="vps",job="node"}'
+        values: '100x20'
+      - series: 'node_memory_MemAvailable_bytes{instance="vps",job="node"}'
+        values: '50 50 50 50 1 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50'   # giat 99% tai 60s
+    alert_rule_test:
+      - eval_time: 60s                 # dung luc giat -> chi PENDING
+        alertname: HighMemoryUsage
+        exp_alerts: []
+      - eval_time: 2m                  # sau do: KHONG FIRING, khong ai bi danh thuc
+        alertname: HighMemoryUsage
+        exp_alerts: []
+
+  # ---------- Test 3: CPU 95% LIEN TUC -> FIRING ----------
+  # idle tang 0.75s moi 15s => CPU ranh 5% => dung 95%
+  - interval: 15s
+    input_series:
+      - series: 'node_cpu_seconds_total{instance="vps",job="node",cpu="0",mode="idle"}'
+        values: '0+0.75x20'
+    alert_rule_test:
+      - eval_time: 45s
+        alertname: HighCpuUsage
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: HighCpuUsage
+        exp_alerts:
+          - exp_labels: {severity: critical, instance: vps}
+            exp_annotations:
+              summary: "CPU máy chủ vps vượt 90%"
+              description: "CPU đang dùng 95.0% liên tục hơn 1 phút."
+
+  # ---------- Test 4 (BAY): CPU giat 99% trong ~2 giay ----------
+  # Binh thuong CPU 50% (idle +7.5s moi 15s). Mot khoang 15s co 2s chay 99%:
+  # idle chi tang 7.5 - 2*0.49 ~= 6.52. rate()[1m] lam muot -> khong vuot 90%.
+  - interval: 15s
+    input_series:
+      - series: 'node_cpu_seconds_total{instance="vps",job="node",cpu="0",mode="idle"}'
+        values: '0 7.5 15 22.5 29.02 36.52 44.02 51.52 59.02 66.52 74.02 81.52 89.02 96.52 104.02'
+    alert_rule_test:
+      - eval_time: 75s
+        alertname: HighCpuUsage
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: HighCpuUsage
+        exp_alerts: []
+
+  # ---------- Test 5: Target sap -> InstanceDown FIRING ----------
+  - interval: 15s
+    input_series:
+      - series: 'up{instance="ecommerce-api:8080",job="ecommerce-api"}'
+        values: '1 1 1 1 0 0 0 0 0 0 0 0 0 0'
+    alert_rule_test:
+      - eval_time: 1m30s               # moi down 30s -> PENDING
+        alertname: InstanceDown
+        exp_alerts: []
+      - eval_time: 2m30s               # down > 1 phut -> FIRING
+        alertname: InstanceDown
+        exp_alerts:
+          - exp_labels: {severity: critical, instance: "ecommerce-api:8080", job: ecommerce-api}
+            exp_annotations:
+              summary: "ecommerce-api (ecommerce-api:8080) không phản hồi"
+              description: "Prometheus không cào được ecommerce-api:8080 hơn 1 phút."

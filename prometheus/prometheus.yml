@@ -1,6 +1,16 @@
 global:
   scrape_interval: 15s      # Bao lau Prometheus keo (scrape) du lieu 1 lan
-  evaluation_interval: 15s
+  evaluation_interval: 15s  # Bao lau Prometheus kiem tra (evaluate) cac luat canh bao 1 lan
+
+# ===== Bai 6: Nap file luat canh bao =====
+rule_files:
+  - /etc/prometheus/alert_rules.yml
+
+# ===== Bai 6: Ket noi Prometheus -> Alertmanager =====
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ['alertmanager:9093']   # ten service trong docker-compose
 
 scrape_configs:
   # Prometheus tu giam sat chinh no
@@ -8,13 +18,20 @@ scrape_configs:
     static_configs:
       - targets: ['localhost:9090']   # localhost o day DUNG vi la chinh container Prometheus
 
-  # ===== Bai 4: Backend chay trong cung cum Docker Compose =====
+  # Backend Spring Boot (Bai 1, 2, 4)
   - job_name: 'ecommerce-api'
-    # Spring Boot xuat metrics tai /actuator/prometheus (khong phai /metrics mac dinh)
     metrics_path: '/actuator/prometheus'
     static_configs:
-      # Goi bang TEN SERVICE trong docker-compose.yml, Docker DNS tu phan giai ra IP container.
-      # Cong 8080 la cong BEN TRONG container, khong can publish ra Host.
       - targets: ['ecommerce-api:8080']
         labels:
           app: 'ecommerce-backend'
+
+  # He dieu hanh / may chu (Bai 3)
+  - job_name: 'node'
+    static_configs:
+      - targets: ['node-exporter:9100']
+
+  # Alertmanager cung can duoc giam sat (no chet thi khong ai bao dong ca)
+  - job_name: 'alertmanager'
+    static_configs:
+      - targets: ['alertmanager:9093']

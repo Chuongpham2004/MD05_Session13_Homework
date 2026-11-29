@@ -1,33 +1,59 @@
+# Bai 6: The Ultimate Monitoring Stack - 4 container, dung Docker Network mac dinh
 services:
-  # ===== Service 1: Backend E-commerce (Spring Boot) =====
+  # ===== 1. Backend E-commerce (Spring Boot) =====
   ecommerce-api:
-    build: .                        # build image tu Dockerfile o thu muc hien tai
+    build: .
     image: ecommerce-api:1.0
     container_name: ecommerce-api
     restart: unless-stopped
-    # KHONG khai bao "ports" -> cong 8080 KHONG lo ra ngoai may Host / Internet.
-    # "expose" chi mo cong trong mang noi bo cua Compose, Prometheus goi duoc.
     expose:
-      - "8080"
+      - "8080"                      # chi mo trong mang noi bo, khong publish
 
-  # ===== Service 2: Prometheus =====
+  # ===== 2. Node Exporter: suc khoe may chu (Bai 3) =====
+  node-exporter:
+    image: prom/node-exporter:v1.9.1
+    container_name: node-exporter
+    restart: unless-stopped
+    pid: host
+    volumes:
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - /:/rootfs:ro
+    command:
+      - '--path.procfs=/host/proc'
+      - '--path.sysfs=/host/sys'
+      - '--path.rootfs=/rootfs'
+      - '--collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc|run|var/lib/docker/.+)($$|/)'
+    expose:
+      - "9100"                      # khong public cong 9100 ra Internet
+
+  # ===== 3. Prometheus: thu thap metrics + danh gia luat canh bao =====
   prometheus:
     image: prom/prometheus:v3.5.0
     container_name: prometheus
     restart: unless-stopped
     ports:
-      - "9090:9090"                 # cong DUY NHAT mo ra ngoai, de Dev xem dashboard
+      - "9090:9090"
     volumes:
-      # BIND MOUNT: nap file cau hinh tu may Host vao container (read-only)
-      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      # Mount ca thu muc: prometheus.yml + alert_rules.yml + file test
+      - ./prometheus:/etc/prometheus:ro
     command:
-      # Ghi de "command" thi phai khai bao lai --config.file (mat tham so mac dinh cua image)
       - '--config.file=/etc/prometheus/prometheus.yml'
       - '--storage.tsdb.path=/prometheus'
-      # Bat API /-/reload va /-/quit de nap lai cau hinh ma KHONG can restart
-      - '--web.enable-lifecycle'
+      - '--web.enable-lifecycle'    # cho phep POST /-/reload khi sua luat
     depends_on:
       - ecommerce-api
+      - node-exporter
+      - alertmanager
 
-# Khong khai bao "networks": Compose tu tao mang mac dinh <ten-project>_default,
-# moi service tham gia va goi nhau bang TEN SERVICE (Docker DNS).
+  # ===== 4. Alertmanager: gom nhom, chong spam, gui thong bao =====
+  alertmanager:
+    image: prom/alertmanager:v0.28.1
+    container_name: alertmanager
+    restart: unless-stopped
+    ports:
+      - "9093:9093"                 # giao dien xem / tam tat (silence) canh bao
+    volumes:
+      - ./alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+    command:
+      - '--config.file=/etc/alertmanager/alertmanager.yml'

@@ -1,0 +1,38 @@
+groups:
+  - name: server-health
+    rules:
+      # ===== 1) CPU may chu > 90% lien tuc 1 phut =====
+      - alert: HighCpuUsage
+        # % CPU dang dung = 100 - % thoi gian CPU ranh (idle), trung binh moi core, tinh tren 1 phut
+        expr: 100 - (avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[1m])) * 100) > 90
+        # CHONG BAO DONG AO: dieu kien phai DUNG LIEN TUC 1 phut moi FIRING.
+        # Trong 1 phut do alert o trang thai PENDING, chua gui di dau ca.
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "CPU máy chủ {{ $labels.instance }} vượt 90%"
+          description: "CPU đang dùng {{ $value | printf \"%.1f\" }}% liên tục hơn 1 phút."
+
+      # ===== 2) RAM he dieu hanh > 90% lien tuc 1 phut =====
+      - alert: HighMemoryUsage
+        # MemAvailable: RAM con dung duoc (tinh ca cache giai phong duoc) -> chinh xac hon MemFree
+        expr: (1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes) * 100 > 90
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "RAM máy chủ {{ $labels.instance }} vượt 90%"
+          description: "RAM đang dùng {{ $value | printf \"%.1f\" }}% liên tục hơn 1 phút, nguy cơ hết RAM."
+
+      # ===== 3) Target mat ket noi (may/app da sap) =====
+      # Khi may sap han, metric CPU/RAM BIEN MAT -> 2 luat tren im lang.
+      # Luat nay bat dung truong hop "3 gio sang sap nguon".
+      - alert: InstanceDown
+        expr: up == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.job }} ({{ $labels.instance }}) không phản hồi"
+          description: "Prometheus không cào được {{ $labels.instance }} hơn 1 phút."
